@@ -77,3 +77,31 @@
     });
   });
 })();
+
+/* Approved pictures: lists the chosen files and warns straight away about ones that cannot be used. */
+(function () {
+  const OK = /^(image\/(jpeg|png|webp|gif)|application\/pdf)$/;
+  document.querySelectorAll('input[type="file"][data-multi]').forEach(input => {
+    const list = document.createElement("ul");
+    list.className = "file-list";
+    input.insertAdjacentElement("afterend", list);
+    input.addEventListener("change", () => {
+      list.replaceChildren();
+      input.setCustomValidity("");
+      const files = Array.from(input.files || []);
+      const problems = [];
+      if (files.length > 20) problems.push("Please choose at most 20 files at a time.");
+      files.forEach(file => {
+        const li = document.createElement("li");
+        const mb = file.size / (1024 * 1024);
+        li.textContent = file.name + " · " + (mb >= 1 ? mb.toFixed(1) + " MB" : Math.max(1, Math.round(file.size / 1024)) + " KB");
+        let problem = "";
+        if (!OK.test(file.type)) problem = " is not a JPG, PNG, WebP, GIF or PDF file.";
+        else if (mb > 10) problem = " is larger than 10 MB.";
+        if (problem) { li.className = "help-error"; li.textContent += " — cannot be used"; problems.push(file.name + problem); }
+        list.append(li);
+      });
+      if (problems.length) input.setCustomValidity(problems.join(" "));
+    });
+  });
+})();

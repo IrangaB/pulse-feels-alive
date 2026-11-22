@@ -7,6 +7,9 @@ WHAT THIS IS
 - The customer edits products, fabrics, texts, photos, contact details and the footer, and reads
   enquiries, at  https://<their-domain>/admin
 - All content is saved as files in /data. Uploaded images and videos go into /uploads.
+- Approved pictures (Admin → Approved pictures, and on each Gallery / Fabrics / Customers item)
+  are PRIVATE: they are saved in /data/approved, never shown on the website, and only open
+  through /admin after logging in. Uploads for the public website are unchanged.
 
 HOSTING REQUIREMENTS
 - Any normal web hosting with PHP 8.0 or newer (cPanel/Plesk hosts, e.g. Zoner, one.com,
@@ -18,7 +21,8 @@ HOSTING REQUIREMENTS
 - For video uploads, the host's upload_max_filesize / post_max_size should be at least 64M.
   Images need about 10M.
 - Nginx hosts: the data files cannot be read anyway (each starts with <?php exit; ?>), but also
-  deny /data, /includes and /tools in the server config.
+  deny /data, /includes and /tools in the server config. This is REQUIRED on Nginx for the
+  private approved pictures in /data/approved (Apache blocks them through data/.htaccess).
 
 GOING LIVE (FIRST TIME)
 1. Upload everything in this folder to the hosting's web root (public_html) by FTP or the file

@@ -46,7 +46,7 @@ foreach (LIST_SECTIONS as $type) {
     $render("$type-edit-new.html", $type, 'new');
     foreach ($content[$type] as $item) $render("$type-edit-" . preg_replace('/[^a-z0-9-]/i', '', $item['id']) . '.html', $type, $item['id']);
 }
-foreach (['texts', 'contact', 'enquiries', 'settings'] as $page) $render("$page.html", $page);
+foreach (['approved', 'texts', 'contact', 'enquiries', 'settings'] as $page) $render("$page.html", $page);
 
 touch("$out/.nojekyll");
 echo "Review preview built in $out\n";

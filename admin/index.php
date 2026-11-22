@@ -159,7 +159,7 @@ $ITEM_TYPES = [
     'customers' => [
         'plural' => 'Customers', 'singular' => 'customer',
         'name_label' => 'Customer name',
-        'name_help' => 'Shown under the logo in the logo grid on the Our Customers page.',
+        'name_help' => 'Not shown on the page. Used as the logo\'s alt text for screen readers and search engines.',
         'image_label' => 'Logo',
         'image_help' => 'PNG with a transparent or white background works best, at least 400 px wide.',
         'url' => true,
@@ -175,6 +175,27 @@ $page = (string) ($_GET['p'] ?? 'products');
 if ($demo) {
     $installed = true;
     $loggedIn = $page !== 'login';
+}
+
+/* ---------- Approved pictures: served to the logged-in admin only ---------- */
+if (isset($_GET['approved_file'])) {
+    $name = (string) $_GET['approved_file'];
+    $path = approved_path($name);
+    if ($demo || !$loggedIn || !$path || !is_file($path)) {
+        http_response_code(404);
+        exit('Not found. If you were logged out, please log in again.');
+    }
+    session_write_close(); // let the browser load several pictures at once
+    $original = $name;
+    foreach (approved_all() as $list) foreach ($list as $pic) if (($pic['file'] ?? '') === $name) $original = (string) ($pic['original'] ?? $name);
+    $ext = pathinfo($name, PATHINFO_EXTENSION);
+    $safeName = preg_replace('/[^A-Za-z0-9._ -]/', '_', $original) ?: $name;
+    header('Content-Type: ' . APPROVED_TYPES[$ext]);
+    header('Content-Length: ' . filesize($path));
+    header('Content-Disposition: ' . (!empty($_GET['download']) ? 'attachment' : 'inline') . '; filename="' . $safeName . '"; filename*=UTF-8\'\'' . rawurlencode($original));
+    header('Cache-Control: private, no-store');
+    readfile($path);
+    exit;
 }
 
 /* ---------- Form actions ---------- */
@@ -277,6 +298,7 @@ if (!$demo && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     if (($item['id'] ?? '') !== ($_POST['id'] ?? '')) continue;
                     if ($action === 'item_delete') {
                         array_splice($c[$type], $i, 1);
+                        if (in_array($type, APPROVED_SECTIONS, true)) approved_delete_item($type, (string) $item['id']);
                         flash('success', '"' . $item['name'] . '" was deleted.');
                     } else {
                         $c[$type][$i]['online'] = empty($item['online']);
@@ -286,6 +308,62 @@ if (!$demo && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     break;
                 }
                 go('p=' . $type);
+
+            case 'approved_upload':
+            case 'approved_update':
+            case 'approved_delete':
+                $type = (string) ($_POST['type'] ?? '');
+                $id = (string) ($_POST['id'] ?? '');
+                if (!in_array($type, APPROVED_SECTIONS, true)) go();
+                $item = null;
+                foreach (content()[$type] as $it) if (($it['id'] ?? '') === $id) $item = $it;
+                if (!$item) throw new RuntimeException('This item no longer exists.');
+                $back = (string) ($_POST['back'] ?? '');
+                $back = preg_match('/^[a-z0-9=&_-]*$/i', $back) ? $back : 'p=approved';
+                $note = text_limit(trim(str_replace(["\r\n", "\n"], ' ', (string) ($_POST['note'] ?? ''))), 300);
+                $date = post('approved_on', 10);
+                if ($date === '') $date = date('Y-m-d');
+                $d = DateTime::createFromFormat('!Y-m-d', $date);
+                if ($action !== 'approved_delete' && (!$d || $d->format('Y-m-d') !== $date)) throw new RuntimeException('Please enter a valid approval date.');
+                $key = approved_key($type, $id);
+                $picId = (string) ($_POST['pic'] ?? '');
+
+                if ($action === 'approved_upload') {
+                    $files = handle_approved_uploads('files');
+                    if (!$files) throw new RuntimeException('Please choose at least one picture or PDF.');
+                    store_update('approved', [], function (array $all) use ($key, $files, $note, $date) {
+                        foreach ($files as $f) {
+                            $all[$key][] = ['id' => bin2hex(random_bytes(6)), 'file' => $f['file'], 'original' => $f['original'], 'note' => $note, 'approved_on' => $date, 'uploaded' => date('c')];
+                        }
+                        return $all;
+                    });
+                    flash('success', count($files) . (count($files) === 1 ? ' approved file was' : ' approved files were') . ' saved for "' . $item['name'] . '". Only you can see them.');
+                } else {
+                    $removed = null;
+                    store_update('approved', [], function (array $all) use ($key, $picId, $action, $note, $date, &$removed) {
+                        foreach ($all[$key] ?? [] as $i => $pic) {
+                            if (($pic['id'] ?? '') !== $picId) continue;
+                            if ($action === 'approved_delete') {
+                                $removed = $pic;
+                                array_splice($all[$key], $i, 1);
+                                if (!$all[$key]) unset($all[$key]);
+                            } else {
+                                $all[$key][$i]['note'] = $note;
+                                $all[$key][$i]['approved_on'] = $date;
+                            }
+                            break;
+                        }
+                        return $all;
+                    });
+                    if ($action === 'approved_delete') {
+                        $path = $removed ? approved_path((string) $removed['file']) : null;
+                        if ($path) @unlink($path);
+                        flash('success', 'The approved file was deleted.');
+                    } else {
+                        flash('success', 'The details were updated.');
+                    }
+                }
+                go($back . '#approved');
 
             case 'texts_save':
                 $group = (string) ($_POST['group'] ?? '');
@@ -395,6 +473,66 @@ function media_field(string $name, string $label, string $value, string $kind): 
         . '<div class="media-row">' . ($value !== '' ? $preview : '') . '<div><input id="' . $id . '" name="' . h($name) . '" type="file" accept="' . $accept . '" data-preview="' . ($kind === 'video' ? 'video' : 'wide') . '">'
         . '<p class="help">Leave empty to keep the current ' . ($kind === 'video' ? 'video' : 'image') . '.</p></div></div></div>';
 }
+/* Upload form plus the grid of approved pictures for one item. $back is where forms return to. */
+function approved_panel(string $type, array $item, array $pics, string $back, bool $showTitle = true): string
+{
+    $hidden = csrf_field() . '<input type="hidden" name="type" value="' . h($type) . '"><input type="hidden" name="id" value="' . h($item['id']) . '"><input type="hidden" name="back" value="' . h($back) . '">';
+    $today = date('Y-m-d');
+    ob_start(); ?>
+  <section class="panel approved-panel" id="approved">
+    <?php if ($showTitle): ?>
+    <div class="panel-head"><div><h2>Approved pictures <span class="pill pill-private">Admin only</span></h2>
+      <p class="muted">Pictures and PDF proofs approved by the customer. They are never shown on the website, only here after you log in.</p></div></div>
+    <?php endif; ?>
+    <form method="post" enctype="multipart/form-data" class="approved-upload">
+      <?= $hidden ?><input type="hidden" name="action" value="approved_upload">
+      <div class="field"><label for="a-files">Add approved pictures or PDFs</label>
+        <input id="a-files" name="files[]" type="file" multiple required accept="image/jpeg,image/png,image/webp,image/gif,application/pdf" data-multi>
+        <p class="help">You can choose several files at once (up to <?= MAX_APPROVED_FILES ?>). JPG, PNG, WebP, GIF or PDF, max 10 MB each.</p></div>
+      <div class="field-row">
+        <div class="field"><label for="a-note">Note (optional)</label><input id="a-note" name="note" type="text" maxlength="300" placeholder="e.g. Final design v3, approved by the coach"></div>
+        <div class="field field-short"><label for="a-date">Approval date</label><input id="a-date" name="approved_on" type="date" value="<?= $today ?>" max="<?= $today ?>"></div>
+      </div>
+      <button class="btn" type="submit">Upload approved files</button>
+    </form>
+    <?php if (!$pics): ?>
+      <p class="empty">No approved pictures yet for <?= h($item['name']) ?>.</p>
+    <?php else: ?>
+    <ul class="approved-grid">
+      <?php foreach (array_reverse($pics) as $pic):
+          $url = 'index.php?approved_file=' . rawurlencode((string) $pic['file']);
+          $isPdf = str_ends_with((string) $pic['file'], '.pdf');
+          $when = strtotime((string) ($pic['approved_on'] ?? '')) ?: strtotime((string) ($pic['uploaded'] ?? '')) ?: time();
+      ?>
+      <li class="approved-card">
+        <a href="<?= h($url) ?>" target="_blank" rel="noopener" class="approved-thumb" title="Open <?= h($pic['original'] ?? '') ?>">
+          <?php if ($isPdf): ?><span class="pdf-tile">PDF</span><?php else: ?><img src="<?= h($url) ?>" alt="<?= h($pic['note'] ?: ($pic['original'] ?? '')) ?>" loading="lazy"><?php endif; ?>
+        </a>
+        <div class="approved-info">
+          <?php if (!empty($pic['note'])): ?><strong><?= h($pic['note']) ?></strong><?php endif; ?>
+          <span class="muted">Approved <?= h(date('j M Y', $when)) ?></span>
+          <span class="muted clamp"><?= h($pic['original'] ?? '') ?></span>
+        </div>
+        <div class="approved-actions">
+          <a class="btn btn-small btn-ghost" href="<?= h($url) ?>&amp;download=1">Download</a>
+          <details>
+            <summary class="btn btn-small btn-ghost">Edit</summary>
+            <form method="post" class="approved-edit"><?= $hidden ?><input type="hidden" name="action" value="approved_update"><input type="hidden" name="pic" value="<?= h($pic['id']) ?>">
+              <label>Note<input name="note" type="text" maxlength="300" value="<?= h($pic['note'] ?? '') ?>"></label>
+              <label>Approval date<input name="approved_on" type="date" value="<?= h($pic['approved_on'] ?? '') ?>" max="<?= $today ?>"></label>
+              <button class="btn btn-small" type="submit">Save</button></form>
+          </details>
+          <form method="post" onsubmit="return confirm('Delete this approved file permanently?');"><?= $hidden ?><input type="hidden" name="action" value="approved_delete"><input type="hidden" name="pic" value="<?= h($pic['id']) ?>">
+            <button class="btn btn-small btn-danger" type="submit">Delete</button></form>
+        </div>
+      </li>
+      <?php endforeach; ?>
+    </ul>
+    <?php endif; ?>
+  </section>
+<?php
+    return (string) ob_get_clean();
+}
 ?>
 <!doctype html>
 <html lang="en">
@@ -418,7 +556,7 @@ function media_field(string $name, string $label, string $value, string $kind): 
 
 <?php if ($loggedIn): ?>
 <nav class="tabs" aria-label="Admin sections">
-  <?php foreach (['products' => 'Categories', 'gallery' => 'Gallery', 'fabrics' => 'Fabrics', 'customers' => 'Customers', 'texts' => 'Texts & photos', 'contact' => 'Contact & footer', 'enquiries' => 'Enquiries', 'settings' => 'Settings'] as $key => $label): ?>
+  <?php foreach (['products' => 'Categories', 'gallery' => 'Gallery', 'fabrics' => 'Fabrics', 'customers' => 'Customers', 'approved' => 'Approved pictures', 'texts' => 'Texts & photos', 'contact' => 'Contact & footer', 'enquiries' => 'Enquiries', 'settings' => 'Settings'] as $key => $label): ?>
   <a href="?p=<?= $key ?>" class="<?= $page === $key ? 'active' : '' ?>"><?= h($label) ?><?php if ($key === 'enquiries' && $newCount): ?> <span class="badge"><?= $newCount ?></span><?php endif; ?></a>
   <?php endforeach; ?>
 </nav>
@@ -497,7 +635,15 @@ function media_field(string $name, string $label, string $value, string $kind): 
       <div class="actions"><button class="btn" type="submit">Save</button><a class="btn btn-ghost" href="?p=<?= $type ?>">Cancel</a></div>
     </form>
   </section>
+  <?php if (in_array($type, APPROVED_SECTIONS, true)): ?>
+    <?php if ($editing['id'] === ''): ?>
+  <section class="panel narrow"><h2>Approved pictures <span class="pill pill-private">Admin only</span></h2><p class="muted">Save this <?= h($meta['singular']) ?> first. You can then add the customer's approved pictures here.</p></section>
+    <?php else: ?>
+  <div class="narrow-wrap"><?= approved_panel($type, $editing, approved_all()[approved_key($type, $editing['id'])] ?? [], 'p=' . $type . '&edit=' . $editing['id']) ?></div>
+    <?php endif; ?>
+  <?php endif; ?>
   <?php else:
+      $approvedAll = in_array($type, APPROVED_SECTIONS, true) ? approved_all() : null;
       $show = (string) ($_GET['show'] ?? 'all');
       $online = array_filter($items, fn($i) => !empty($i['online']));
       $listed = $show === 'online' ? $online : ($show === 'drafts' ? array_filter($items, fn($i) => empty($i['online'])) : $items);
@@ -528,11 +674,87 @@ function media_field(string $name, string $label, string $value, string $kind): 
         <span class="pill <?= !empty($item['online']) ? 'pill-online' : 'pill-draft' ?>"><?= !empty($item['online']) ? 'Online' : 'Draft' ?></span>
         <div class="item-actions">
           <a class="btn btn-small btn-ghost" href="?p=<?= $type ?>&edit=<?= h($item['id']) ?>">Edit</a>
+          <?php if ($approvedAll !== null): $n = count($approvedAll[approved_key($type, $item['id'])] ?? []); ?>
+          <a class="btn btn-small btn-ghost" href="?p=approved&type=<?= $type ?>&id=<?= h($item['id']) ?>" title="Admin only: pictures approved by the customer">Approved (<?= $n ?>)</a>
+          <?php endif; ?>
           <form method="post"><?= csrf_field() ?><input type="hidden" name="action" value="item_toggle"><input type="hidden" name="type" value="<?= $type ?>"><input type="hidden" name="id" value="<?= h($item['id']) ?>">
             <button class="btn btn-small btn-ghost" type="submit"><?= !empty($item['online']) ? 'Set to draft' : 'Put online' ?></button></form>
-          <form method="post" onsubmit="return confirm('Delete &quot;<?= h(addslashes($item['name'])) ?>&quot; permanently?');"><?= csrf_field() ?><input type="hidden" name="action" value="item_delete"><input type="hidden" name="type" value="<?= $type ?>"><input type="hidden" name="id" value="<?= h($item['id']) ?>">
+          <form method="post" onsubmit="return confirm('Delete &quot;<?= h(addslashes($item['name'])) ?>&quot; permanently?<?= !empty($n) ? ' Its ' . $n . ' approved file(s) will also be deleted.' : '' ?>');"><?= csrf_field() ?><input type="hidden" name="action" value="item_delete"><input type="hidden" name="type" value="<?= $type ?>"><input type="hidden" name="id" value="<?= h($item['id']) ?>">
             <button class="btn btn-small btn-danger" type="submit">Delete</button></form>
         </div>
+      </li>
+      <?php endforeach; ?>
+    </ul>
+    <?php endif; ?>
+  </section>
+  <?php endif; ?>
+
+<?php elseif ($page === 'approved'): /* ---------- Approved pictures (admin only) ---------- */
+    $c = content();
+    $all = approved_all();
+    $vType = (string) ($_GET['type'] ?? '');
+    $vId = (string) ($_GET['id'] ?? '');
+    $single = null;
+    if (in_array($vType, APPROVED_SECTIONS, true)) foreach ($c[$vType] as $it) if (($it['id'] ?? '') === $vId) $single = $it;
+?>
+  <?php if ($single): ?>
+  <section class="panel">
+    <p><a href="?p=approved">← All approved pictures</a></p>
+    <div class="panel-head">
+      <div class="approved-heading">
+        <img src="<?= h(site_url($single['image'] ?? '')) ?>" alt="" class="thumb<?= !empty($ITEM_TYPES[$vType]['contain']) ? ' thumb-contain' : '' ?>">
+        <div><h1><?= h($single['name']) ?></h1><p class="muted"><?= h($ITEM_TYPES[$vType]['plural']) ?> · <?= count($all[approved_key($vType, $vId)] ?? []) ?> approved file(s) · <span class="pill pill-private">Admin only</span></p></div>
+      </div>
+      <a class="btn btn-ghost" href="?p=<?= $vType ?>&edit=<?= h($vId) ?>">Edit <?= h($ITEM_TYPES[$vType]['singular']) ?></a>
+    </div>
+  </section>
+  <?= approved_panel($vType, $single, $all[approved_key($vType, $vId)] ?? [], 'p=approved&type=' . $vType . '&id=' . $vId, false) ?>
+  <?php else:
+      $show = in_array($_GET['show'] ?? '', APPROVED_SECTIONS, true) ? (string) $_GET['show'] : 'all';
+      $q = text_limit(trim((string) ($_GET['q'] ?? '')), 100);
+      $groups = [];
+      foreach (APPROVED_SECTIONS as $t) {
+          if ($show !== 'all' && $show !== $t) continue;
+          foreach (sort_items($c[$t]) as $it) {
+              if ($q !== '' && stripos((string) $it['name'], $q) === false) continue;
+              $groups[] = [$t, $it, $all[approved_key($t, $it['id'])] ?? []];
+          }
+      }
+      usort($groups, fn($a, $b) => (count($b[2]) > 0) <=> (count($a[2]) > 0)); // items with pictures first
+      $total = array_sum(array_map(fn($g) => count($g[2]), $groups));
+  ?>
+  <section class="panel">
+    <div class="panel-head"><div><h1>Approved pictures <span class="pill pill-private">Admin only</span></h1>
+      <p class="muted">Pictures approved by your customers, grouped by name. Only you can see these after logging in; they are never shown on the website. <?= $total ?> file(s) shown.</p></div></div>
+    <form method="get" class="approved-search">
+      <input type="hidden" name="p" value="approved"><input type="hidden" name="show" value="<?= h($show) ?>">
+      <input type="search" name="q" value="<?= h($q) ?>" placeholder="Search by customer or item name" aria-label="Search by name">
+      <button class="btn btn-small" type="submit">Search</button><?php if ($q !== ''): ?> <a href="?p=approved&show=<?= h($show) ?>">Clear</a><?php endif; ?>
+    </form>
+    <div class="filters">
+      <?php foreach (['all' => 'All'] + array_combine(APPROVED_SECTIONS, array_map(fn($t) => $ITEM_TYPES[$t]['plural'], APPROVED_SECTIONS)) as $key => $label): ?>
+      <a href="?p=approved&show=<?= $key ?><?= $q !== '' ? '&q=' . h(rawurlencode($q)) : '' ?>" class="<?= $show === $key ? 'active' : '' ?>"><?= h($label) ?></a>
+      <?php endforeach; ?>
+    </div>
+    <?php if (!$groups): ?>
+      <p class="empty"><?= $q !== '' ? 'No names match "' . h($q) . '".' : 'Nothing here yet. Add customers, gallery photos or fabrics first, then add their approved pictures.' ?></p>
+    <?php else: ?>
+    <ul class="approved-groups">
+      <?php foreach ($groups as [$t, $it, $pics]): ?>
+      <li class="approved-group">
+        <div class="approved-group-head">
+          <img src="<?= h(site_url($it['image'] ?? '')) ?>" alt="" class="thumb<?= !empty($ITEM_TYPES[$t]['contain']) ? ' thumb-contain' : '' ?>">
+          <div class="item-main"><strong><?= h($it['name']) ?></strong><span class="muted"><?= h($ITEM_TYPES[$t]['plural']) ?> · <?= count($pics) ?> approved file(s)</span></div>
+          <a class="btn btn-small" href="?p=approved&type=<?= $t ?>&id=<?= h($it['id']) ?>"><?= $pics ? 'View all / add' : '+ Add approved' ?></a>
+        </div>
+        <?php if ($pics): ?>
+        <div class="approved-strip">
+          <?php foreach (array_slice(array_reverse($pics), 0, 8) as $pic): $url = 'index.php?approved_file=' . rawurlencode((string) $pic['file']); ?>
+          <a href="<?= h($url) ?>" target="_blank" rel="noopener" title="<?= h(($pic['note'] ?? '') ?: ($pic['original'] ?? '')) ?>"><?php if (str_ends_with((string) $pic['file'], '.pdf')): ?><span class="pdf-tile">PDF</span><?php else: ?><img src="<?= h($url) ?>" alt="" loading="lazy"><?php endif; ?></a>
+          <?php endforeach; ?>
+          <?php if (count($pics) > 8): ?><a href="?p=approved&type=<?= $t ?>&id=<?= h($it['id']) ?>" class="more-tile">+<?= count($pics) - 8 ?></a><?php endif; ?>
+        </div>
+        <?php endif; ?>
       </li>
       <?php endforeach; ?>
     </ul>

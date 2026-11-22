@@ -44,17 +44,6 @@ render_header('customers');
       </div>
     </div>
 
-    <section class="section">
-      <div class="customer-grid">
-<?php foreach ($customers as $customer): ?>
-        <?php $tag = empty($customer['url']) ? 'div' : 'a'; ?>
-        <<?= $tag ?> class="customer-tile"<?= $tag === 'a' ? ' href="' . h($customer['url']) . '" target="_blank" rel="noopener"' : '' ?>>
-          <img src="<?= h($customer['image']) ?>" alt="" loading="lazy">
-          <span><?= h($customer['name']) ?></span>
-        </<?= $tag ?>>
-<?php endforeach; ?>
-      </div>
-    </section>
 <?php endif; ?>
 
     <?php if (trim($page['button_label']) !== ''): ?>

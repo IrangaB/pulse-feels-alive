@@ -1,6 +1,6 @@
-# Uploaded images and videos only: never run scripts from this folder
-Options -Indexes -ExecCGI
-<FilesMatch "\.(?i:php\d?|phtml|phar|pl|py|cgi|sh|asp|aspx|jsp|htaccess)$">
+# Uploaded images and videos only: never run scripts from this folder.
+# (No "Options" lines here: many shared hosts do not allow them and would block every image.)
+<FilesMatch "\.(?i:php\d?|phtml|phar|pl|py|cgi|sh|asp|aspx|jsp)$">
   <IfModule mod_authz_core.c>
     Require all denied
   </IfModule>

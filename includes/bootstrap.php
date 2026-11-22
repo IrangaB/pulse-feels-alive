@@ -215,6 +215,91 @@ function cleanup_uploads(array $content): void
     }
 }
 
+/* ---------- Approved pictures (private, admin only) ----------
+   Customer-approved pictures and PDF proofs. They are stored in /data/approved, which browsers
+   cannot open, and are only served through the admin page after login. They never appear on
+   the public website. Their details (note, approval date) are kept in data/approved.php,
+   keyed by "section:item-id". */
+
+define('APPROVED_DIR', DATA_DIR . '/approved');
+const APPROVED_SECTIONS = ['gallery', 'fabrics', 'customers'];
+const APPROVED_TYPES = ['jpg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp', 'gif' => 'image/gif', 'pdf' => 'application/pdf'];
+const MAX_APPROVED_FILES = 20; // per upload; PHP's default max_file_uploads is also 20
+
+function approved_key(string $type, string $id): string
+{
+    return $type . ':' . $id;
+}
+
+function approved_all(): array
+{
+    return store_read('approved', []) ?: [];
+}
+
+/* Full path of a stored approved file, or null when the name is not one of ours. */
+function approved_path(string $name): ?string
+{
+    if (!preg_match('/^\d{8}-[0-9a-f]{12}\.(jpg|png|webp|gif|pdf)$/', $name)) return null;
+    return APPROVED_DIR . '/' . $name;
+}
+
+/* Checks and privately stores the files chosen in a multiple file field.
+   Returns a list of ['file', 'original'] (empty when nothing was chosen).
+   If any file is rejected, none of them are kept. */
+function handle_approved_uploads(string $field): array
+{
+    $files = $_FILES[$field] ?? null;
+    if (!$files || !is_array($files['name'] ?? null)) return [];
+    $saved = [];
+    try {
+        foreach ($files['name'] as $i => $original) {
+            $error = (int) $files['error'][$i];
+            if ($error === UPLOAD_ERR_NO_FILE) continue;
+            $original = text_limit(basename(str_replace('\\', '/', (string) $original)), 150);
+            $label = '"' . $original . '": ';
+            if (count($saved) >= MAX_APPROVED_FILES) throw new RuntimeException('Please upload at most ' . MAX_APPROVED_FILES . ' files at a time.');
+            if ($error !== UPLOAD_ERR_OK) throw new RuntimeException($label . upload_error_message($error));
+            if ($files['size'][$i] > MAX_IMAGE_BYTES) throw new RuntimeException($label . 'the file is larger than 10 MB. Please use a smaller file.');
+            $tmp = $files['tmp_name'][$i];
+            if ((string) file_get_contents($tmp, false, null, 0, 5) === '%PDF-') {
+                $ext = 'pdf';
+            } else {
+                $info = @getimagesize($tmp);
+                $ext = [IMAGETYPE_JPEG => 'jpg', IMAGETYPE_PNG => 'png', IMAGETYPE_WEBP => 'webp', IMAGETYPE_GIF => 'gif'][$info[2] ?? 0] ?? null;
+            }
+            if (!$ext) throw new RuntimeException($label . 'please upload JPG, PNG, WebP or GIF images, or PDF files.');
+            if (!is_dir(APPROVED_DIR) && !mkdir(APPROVED_DIR, 0755, true)) {
+                throw new RuntimeException('The folder for approved pictures could not be created. Check that the "data" folder is writable on the hosting.');
+            }
+            $name = new_upload_name($ext);
+            if (!move_uploaded_file($tmp, APPROVED_DIR . '/' . $name)) {
+                throw new RuntimeException($label . 'the file could not be saved. Check that the "data" folder is writable on the hosting.');
+            }
+            @chmod(APPROVED_DIR . '/' . $name, 0644);
+            $saved[] = ['file' => $name, 'original' => $original];
+        }
+    } catch (RuntimeException $e) {
+        foreach ($saved as $s) @unlink(APPROVED_DIR . '/' . $s['file']);
+        throw $e;
+    }
+    return $saved;
+}
+
+/* Removes all approved pictures of one item (used when the item itself is deleted). */
+function approved_delete_item(string $type, string $id): void
+{
+    $removed = [];
+    store_update('approved', [], function (array $all) use ($type, $id, &$removed) {
+        $removed = $all[approved_key($type, $id)] ?? [];
+        unset($all[approved_key($type, $id)]);
+        return $all;
+    });
+    foreach ($removed as $pic) {
+        $path = approved_path((string) ($pic['file'] ?? ''));
+        if ($path) @unlink($path);
+    }
+}
+
 /* ---------- Settings ---------- */
 
 function config(): array
